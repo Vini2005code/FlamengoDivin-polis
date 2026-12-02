@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+backups/
+.npm-cache/
+.local-data/
+public/importacao-preparada.json
