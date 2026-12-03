@@ -1,25 +1,23 @@
+import {DataRecovery} from "./DataRecovery";
 import { Plus, Save, ShieldCheck, Upload } from "lucide-react";
 import { useState } from "react";
 import * as D from "../domain";
-import { exportTable } from "../files";
 import { formValue, type Common } from "../shared";
-import { Badge, Empty, ExportButtons, Field, Modal, Pagination } from "../ui";
+import { Badge, Empty, Field, Modal } from "../ui";
 export function Configuration({
   s,
   mutate,
   notify,
-  safely,
   onImport,
 }: Common & { onImport: () => void }) {
   const [cat, setCat] = useState<D.FinancialCategory | null>(null);
   const [storage, setStorage] = useState("");
   const [tab, setTab] = useState("Geral");
-  const [auditPage, setAuditPage] = useState(1);
   const config = s.settings;
   return (
     <>
       <div className="tabs">
-        {["Geral", "Categorias financeiras", "Dados locais", "Histórico"].map(
+        {["Geral", "Categorias financeiras", "Dados locais"].map(
           (t) => (
             <button
               key={t}
@@ -256,6 +254,7 @@ export function Configuration({
       )}
       {tab === "Dados locais" && (
         <>
+          <DataRecovery state={s} onRecovered={()=>location.reload()}/>
           <div className="insight">
             <ShieldCheck size={26} />
             <div>
@@ -306,65 +305,6 @@ export function Configuration({
             </section>
           </div>
         </>
-      )}
-      {tab === "Histórico" && (
-        <section className="panel">
-          <div className="panel-heading">
-            <h2>Auditoria de alterações</h2>
-            <ExportButtons
-              onExport={(f) =>
-                safely(() =>
-                  exportTable(
-                    s.audit.map((a) => ({
-                      Data: new Date(a.date).toLocaleString("pt-BR"),
-                      Ação: a.action,
-                      Registro: a.entityId,
-                      Anterior: JSON.stringify(a.before),
-                      Atual: JSON.stringify(a.after),
-                    })),
-                    "historico",
-                    f,
-                  ),
-                )
-              }
-            />
-          </div>
-          {s.audit.length ? (
-            <>
-              <div className="audit-list">
-                {s.audit
-                  .slice()
-                  .reverse()
-                  .slice((auditPage - 1) * 20, auditPage * 20)
-                  .map((a) => (
-                    <details key={a.id}>
-                      <summary>
-                        <strong>{a.action}</strong>
-                        <span>{new Date(a.date).toLocaleString("pt-BR")}</span>
-                      </summary>
-                      <pre>
-                        {JSON.stringify(
-                          { anterior: a.before, atual: a.after },
-                          null,
-                          2,
-                        )}
-                      </pre>
-                    </details>
-                  ))}
-              </div>
-              <Pagination
-                page={auditPage}
-                total={s.audit.length}
-                onChange={setAuditPage}
-              />
-            </>
-          ) : (
-            <Empty
-              title="O histórico começa com suas ações"
-              text="Cadastros, alterações e registros financeiros serão documentados aqui."
-            />
-          )}
-        </section>
       )}
       {cat && (
         <Modal title="Categoria financeira" onClose={() => setCat(null)}>

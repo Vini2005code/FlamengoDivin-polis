@@ -1,3 +1,5 @@
+import {athleteInGroup} from "../memberships";
+import {changeSeason,cohortName} from "../seasons";
 import {Extras} from "./Extras";
 import { Layers, Pencil, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -18,12 +20,14 @@ export function Categories({
   const [edit, setEdit] = useState<D.Category | null>(null);
   const [query, setQuery] = useState("");
   const [view, setView] = useState("");
+  const [season,setSeason]=useState(s.settings.season??2026);
   useEffect(() => {
     if (focus === "new") setEdit(newCategory());
     clearFocus();
   }, [focus]);
   return (
     <>
+      <section className="insight"><div><strong>Temporada {s.settings.season??2026}</strong><p>O ano de nascimento permanece fixo. Ao mudar a temporada, os Subs de todas as categorias por ano são atualizados juntos, sem mover atletas ou alterar cobranças anteriores.</p></div><div className="inline"><input aria-label="Temporada das categorias" type="number" min="2000" max="2100" value={season} onChange={e=>setSeason(Number(e.target.value))}/><button disabled={season===(s.settings.season??2026)} onClick={()=>{if(window.confirm(`Atualizar os Subs para a temporada ${season}? Os cadastros e o histórico serão preservados.`))mutate(s=>changeSeason(s,season));}}>Atualizar temporada</button></div></section>
       <div className="toolbar">
         <SearchBox
           value={query}
@@ -66,7 +70,7 @@ export function Categories({
               </div>
               {c.parentId && <Extras s={s} mutate={mutate} categoryId={c.id}/>}<div className="category-footer">
                 <button className="text-button" onClick={() => setView(c.id)}>
-                  {s.athletes.filter((a) => (a.categoryId === c.id || a.extras?.some(e=>e.categoryId===c.id&&e.active))).length}{" "}
+                  {s.athletes.filter((a) => athleteInGroup(a,c.id)).length}{" "}
                   atletas
                 </button>
                 <button
@@ -94,9 +98,9 @@ export function Categories({
           onClose={() => setView("")}
         >
           <div className="panel-padding">
-            {s.athletes.filter((a) => (a.categoryId === view || a.extras?.some(e=>e.categoryId===view&&e.active))).length ? (
+            {s.athletes.filter((a) => athleteInGroup(a,view)).length ? (
               s.athletes
-                .filter((a) => (a.categoryId === view || a.extras?.some(e=>e.categoryId===view&&e.active)))
+                .filter((a) => athleteInGroup(a,view))
                 .map((a) => (
                   <button
                     className="list-button"
@@ -136,6 +140,7 @@ export function CategoryForm({ s, mutate, edit, onClose, onSaved }: {
               const f = new FormData(e.currentTarget);
               const item = {
                 ...edit,
+                birthYear: formValue(f,"parentId") ? undefined : (Number(f.get("birthYear")) || undefined),
                 ...Object.fromEntries(
                   [
                     "name",
@@ -150,6 +155,7 @@ export function CategoryForm({ s, mutate, edit, onClose, onSaved }: {
                 minAge: Number(f.get("minAge")),
                 maxAge: Number(f.get("maxAge")),
               };
+              if(item.birthYear && item.birthYear !== edit.birthYear){item.name=cohortName(item.birthYear,s.settings.season??2026);item.minAge=Math.max(0,(s.settings.season??2026)-item.birthYear-1);item.maxAge=(s.settings.season??2026)-item.birthYear;}
               if (
                 await mutate((s) => {
                   if (item.minAge > item.maxAge)
@@ -192,6 +198,8 @@ export function CategoryForm({ s, mutate, edit, onClose, onSaved }: {
               <Field label="Nome *">
                 <input name="name" required defaultValue={edit.name} />
               </Field>
+              {edit.birthYear&&<p className="form-hint">Ano da categoria: {edit.birthYear}. O nome do Sub pode ser ajustado aqui ou atualizado em lote pela temporada.</p>}
+              <Field label="Ano de nascimento da categoria (opcional)"><input name="birthYear" type="number" min="1900" max={s.settings.season??2026} defaultValue={edit.birthYear} onChange={e=>{const field=e.currentTarget.form?.elements.namedItem("name") as HTMLInputElement|null;if(field&&e.target.value)field.value=cohortName(Number(e.target.value),s.settings.season??2026);}} placeholder="Ex.: 2014"/><small>Ao definir ou trocar o ano, o nome Sub / Cat. é preenchido ao salvar. Turmas extras não usam esse ano.</small></Field>
               <Field label="Vincular como turma de">
                 <select name="parentId" defaultValue={edit.parentId}>
                   <option value="">Categoria principal</option>

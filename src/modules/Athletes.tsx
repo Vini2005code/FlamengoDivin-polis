@@ -1,3 +1,7 @@
+import {AthletePayments} from "./AthletePayments";
+import {QuickPayment} from "./QuickPayment";
+import {QuickAthlete} from "./QuickAthlete";
+import {BRDateInput} from "../date-input";
 import {Extras} from "./Extras";
 import {
   Eye,
@@ -37,10 +41,11 @@ export function Athletes({
   safely,
   focus,
   clearFocus,
-}: Common & { focus: string; clearFocus: () => void }) {
+  archived = false,
+}: Common & { focus: string; clearFocus: () => void; archived?: boolean }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
-  const [status, setStatus] = useState("Ativo");
+  const [status, setStatus] = useState(archived ? "Inativo" : "");
   const [financial, setFinancial] = useState("");
   const [review, setReview] = useState("");
   const [classification,setClassification]=useState("");
@@ -48,6 +53,8 @@ export function Athletes({
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<D.Athlete | null>(null);
   const [view, setView] = useState<D.Athlete | null>(null);
+  const [payments,setPayments]=useState("");
+  const [quick,setQuick]=useState<D.Athlete|null>(null);
   const [retiring,setRetiring]=useState<D.Athlete|null>(null);
   const [grouped, setGrouped] = useState(false);
   const [moreFilters, setMoreFilters] = useState(false);
@@ -85,8 +92,9 @@ export function Athletes({
               a.legacy?.motherPhone,
             ].join(" "),
           ).includes(D.normalize(query))) &&
+        (archived ? a.status === "Inativo" : a.status !== "Inativo") &&
         (!classification || (classification === "waiting" ? !D.isClassified(a) : D.isClassified(a))) &&
-        (!category || a.categoryId === category) &&
+        (!category || a.categoryId === category || a.additionalCategoryIds?.includes(category)) &&
         (!status || a.status === status) &&
         (!financial || situation(a) === financial) &&
         (!review ||
@@ -115,13 +123,14 @@ export function Athletes({
       "Data de nascimento": a.birth ? D.dateBR(a.birth) : "",
       Idade: athleteAge(a).label,
       Categoria: a.categoryId ? catName(s, a.categoryId) : "",
+      "Outras categorias": (a.additionalCategoryIds || []).map(id=>catName(s,id)).join("; "),
       Responsável: a.guardian,
       Telefone: a.phone,
       "Data de matrícula": a.enrolled ? D.dateBR(a.enrolled) : "",
       "Mensalidade (R$)":
-        a.feeUnknown || a.legacy?.feeUnknown ? "" : a.fee / 100,
+        a.feeUnknown || a.legacy?.feeUnknown ? "" : D.feeForMonth(s,a) / 100,
       "Valor final (R$)":
-        a.feeUnknown || a.legacy?.feeUnknown ? "" : D.finalAmount(a) / 100,
+        a.feeUnknown || a.legacy?.feeUnknown ? "" : D.monthlyAmount(s,a) / 100,
       Pai: a.legacy?.father || "",
       "Telefone do pai": a.legacy?.fatherPhone || "",
       Mãe: a.legacy?.mother || "",
@@ -140,16 +149,16 @@ export function Athletes({
       "Dia de vencimento": a.dueDay,
       "Tipo de desconto": a.discountType,
       Desconto: a.discountType === "Fixo" ? a.discount / 100 : a.discount,
-      "Situação financeira": situation(a),
+      "Situação financeira geral": situation(a),
       Status: a.status,
     }));
   return (
     <>
       <section className="panel athlete-directory">
-        <div className="directory-statusbar"><div className="directory-tabs" role="group" aria-label="Situação dos atletas">{[{value:'Ativo',label:'Ativos'},{value:'Inativo',label:'Retirados'},{value:'',label:'Todos'}].map(tab=><button key={tab.label} aria-label={tab.value==='Inativo'?'Ver retirados':tab.label} aria-pressed={status===tab.value} className={status===tab.value?'active':''} onClick={()=>setStatus(tab.value)}>{tab.label}<span>{s.athletes.filter(a=>!tab.value||a.status===tab.value).length}</span></button>)}</div><ExportButtons onExport={f=>safely(()=>exportTable(exportRows(),'atletas',f))}/></div>
+        <div className="directory-statusbar"><span>{archived ? "Atletas arquivados · histórico preservado" : "Cadastros e classificação"}</span><ExportButtons onExport={f=>safely(()=>exportTable(exportRows(),'atletas',f))}/></div>
         <div className="directory-heading">
           <div>
-            <h2>{status==='Inativo'?'Atletas retirados':'Organização do elenco'}</h2>
+            <h2>{archived ? "Registros arquivados" : "Todos os atletas"}</h2>
             <p>
               {rows.length} {rows.length === 1 ? "atleta encontrado" : "atletas encontrados"} · {grouped || sort === "youngest" ? "Do mais novo ao mais velho" : sort === "oldest" ? "Do mais velho ao mais novo" : "Lista completa em uma só visualização"}
             </p>
@@ -217,7 +226,7 @@ export function Athletes({
             onChange={(e) => setStatus(e.target.value)}
           >
             <option value="">Todos os status</option>
-            {["Ativo", "Inativo", "Aguardando matrícula"].map((x) => (
+            {(archived ? ["Inativo"] : ["Ativo", "Aguardando matrícula"]).map((x) => (
               <option key={x}>{x}</option>
             ))}
           </select>
@@ -269,11 +278,13 @@ export function Athletes({
                     >
                       <summary title={g.hint} aria-label={`${g.label} · ${g.athletes.length} ${g.athletes.length === 1 ? "atleta" : "atletas"} · ${g.hint}`}>
                         <span className="age-heading">
-                          <span className="age-title"><strong>{g.label}</strong><span className="group-count">{g.athletes.length} {g.athletes.length === 1 ? "atleta" : "atletas"}</span>{g.estimated && <span className="age-estimate">Estimativa</span>}</span>
+                          <span className="age-title"><strong>{g.label}</strong>{g.estimated && <span className="age-estimate">Estimativa</span>}</span>
                         </span>
-                        <ChevronDown size={18} className="group-chevron" />
+                        <span className="group-count">{g.athletes.length} {g.athletes.length === 1 ? "atleta" : "atletas"}</span>
+                        <ChevronDown size={18} className="group-chevron" aria-hidden="true" />
                       </summary>
                       <AthleteTable
+                      mutate={mutate}
                         s={s}
                         athletes={g.athletes.slice(
                           (current - 1) * 20,
@@ -283,6 +294,7 @@ export function Athletes({
                         onView={setView}
                         onEdit={setEditing}
                         onRetire={setRetiring}
+                  onQuick={setQuick}
                       />
                       {g.athletes.length > 20 && (
                         <Pagination
@@ -300,12 +312,14 @@ export function Athletes({
             ) : (
               <>
                 <AthleteTable
+                      mutate={mutate}
                   s={s}
                   athletes={rows.slice((page - 1) * 20, page * 20)}
                   situation={situation}
                   onView={setView}
                   onEdit={setEditing}
                   onRetire={setRetiring}
+                  onQuick={setQuick}
                   showAge
                 />
                 <Pagination
@@ -329,11 +343,12 @@ export function Athletes({
                 : "Cadastre um atleta ou importe uma planilha existente."
             }
           >
-            {status==='Inativo'?<button className="secondary" onClick={()=>setStatus('Ativo')}>Voltar aos ativos</button>:<button onClick={()=>setEditing(D.newAthlete(s.settings))}><Plus size={17}/>Cadastrar atleta</button>}
+            {!archived && <button onClick={()=>setEditing(D.newAthlete(s.settings))}><Plus size={17}/>Cadastrar atleta</button>}
           </Empty>
         )}
       </section>
-      {retiring&&<Confirm title="Retirar atleta?" text={`${retiring.name} sairá da lista de ativos. Seu cadastro, presenças e histórico financeiro serão preservados, inclusive pendências. Novas cobranças não serão geradas. Você poderá consultar e reativar o atleta em “Ver retirados”.`} onClose={()=>setRetiring(null)} onConfirm={async()=>{if(await mutate(s=>{const a=s.athletes.find(a=>a.id===retiring.id);if(!a)throw new Error('Atleta não encontrado.');D.saveAthlete(s,{...a,status:'Inativo'},true);},'Atleta retirado da lista de ativos. Histórico preservado.')){setRetiring(null);setPage(1);setGroupPages({});}}}/>}
+      {quick&&<QuickAthlete s={s} mutate={mutate} athlete={s.athletes.find(a=>a.id===quick.id)!} onClose={()=>setQuick(null)}/>}
+      {retiring&&<Confirm title="Retirar atleta?" text={`${retiring.name} sairá da lista de ativos. Seu cadastro, presenças e histórico financeiro serão preservados, inclusive pendências. Novas cobranças não serão geradas. Você poderá consultar e reativar o atleta em “Registros arquivados”, no final da aba Atletas.`} onClose={()=>setRetiring(null)} onConfirm={async()=>{if(await mutate(s=>{const a=s.athletes.find(a=>a.id===retiring.id);if(!a)throw new Error('Atleta não encontrado.');D.saveAthlete(s,{...a,status:'Inativo'},true);},'Atleta retirado da lista de ativos. Histórico preservado.')){setRetiring(null);setPage(1);setGroupPages({});}}}/>}
       {editing && (
         <AthleteForm
           s={s}
@@ -342,11 +357,13 @@ export function Athletes({
           onClose={() => setEditing(null)}
         />
       )}
+      {payments&&<AthletePayments s={s} mutate={mutate} athleteId={payments} onClose={()=>setPayments("")}/>}
       {view && (
         <AthleteDetail
           s={s}
           athlete={s.athletes.find((a) => a.id === view.id)!}
           mutate={mutate}
+          onPayments={()=>setPayments(view.id)}
           onEdit={() => {
             setEditing(s.athletes.find((a) => a.id === view.id)!);
             setView(null);
@@ -360,19 +377,23 @@ export function Athletes({
 
 function AthleteTable({
   s,
+  mutate,
   athletes,
   situation,
   onView,
   onEdit,
   onRetire,
+  onQuick,
   showAge = false,
 }: {
   s: D.State;
+  mutate: Common["mutate"];
   athletes: D.Athlete[];
   situation: (a: D.Athlete) => string;
   onView: (a: D.Athlete) => void;
   onEdit: (a: D.Athlete) => void;
   onRetire: (a: D.Athlete) => void;
+  onQuick: (a:D.Athlete)=>void;
   showAge?: boolean;
 }) {
   const displayName = (name: string) =>
@@ -422,7 +443,7 @@ function AthleteTable({
                       {a.status}
                     </span>
                     <span>
-                      {D.isClassified(a) ? catName(s, a.categoryId) : "Aguardando classificação"}
+                      {D.isClassified(a) ? D.athleteCategoryIds(a).map(id=>catName(s,id)).join(" · ") : "Aguardando classificação"}
                     </span>
                   </div>
                 </div>
@@ -439,15 +460,15 @@ function AthleteTable({
                 <strong>
                   {a.feeUnknown || a.legacy?.feeUnknown
                     ? "A definir"
-                    : D.money(D.finalAmount(a))}
+                    : D.money(D.monthlyAmount(s,a))}
                 </strong>
                 {situation(a) === "Sem cobranças" ? (
                   <small>Sem cobranças</small>
                 ) : (
-                  <Badge>{situation(a)}</Badge>
+                  <Badge>Histórico: {situation(a)}</Badge>
                 )}
               </td>
-              <td className="athlete-actions">
+              <td className="athlete-actions">{a.status!=="Inativo"&&<QuickPayment s={s} mutate={mutate} athleteId={a.id}/>}<button className="quick-athlete-button" onClick={()=>onQuick(a)} aria-label={`Categoria e mensalidade de ${a.name}`}>Categoria / valor</button>
                 <button
                   className="edit-athlete"
                   aria-label={`Editar ${a.name}`}
@@ -473,7 +494,7 @@ function AthleteTable({
   );
 }
 
-function AthleteForm({
+export function AthleteForm({
   s,
   athlete: a,
   mutate,
@@ -505,6 +526,7 @@ function AthleteForm({
           const updated = {
             ...a,
             categoryConfirmed: !!categoryId && f.get("categoryConfirmed") === "on",
+            additionalCategoryIds: categoryId ? [...new Set(f.getAll("additionalCategoryIds").map(String))].filter(id=>id!==categoryId) : [],
             ...(a.feeUnknown !== undefined
               ? { feeUnknown: f.get("feeUnknown") === "on" }
               : {}),
@@ -525,6 +547,7 @@ function AthleteForm({
               ].map((k) => [k, formValue(f, k)]),
             ),
             fee: D.cents(f.get("fee")),
+            feeMode: a.feeMode === "custom" && D.cents(f.get("fee")) === a.fee ? "custom" : D.cents(f.get("fee")) === D.standardFee(s) ? "standard" : "custom",
             ...(a.legacy
               ? {
                   legacy: {
@@ -559,7 +582,7 @@ function AthleteForm({
             <input name="name" required autoFocus defaultValue={a.name} />
           </Field>
           <Field label="Data de nascimento">
-            <input
+            <BRDateInput
               type="date"
               name="birth"
               max={D.today()}
@@ -569,7 +592,7 @@ function AthleteForm({
           <Field label="CPF ou RG do atleta">
             <input name="document" defaultValue={D.athleteDocument(a)} placeholder="Número do CPF ou RG" />
           </Field>
-          <Field label="Categoria / turma" wide>
+          <Field label="Categoria principal / Sub" wide>
             <div className="category-form-control">
             <select name="categoryId" aria-label="Categoria / turma" value={categoryId} onChange={e => setCategoryId(e.target.value)}>
               <option value="">Sem categoria</option>
@@ -584,9 +607,10 @@ function AthleteForm({
             <button type="button" className="secondary" onClick={() => setCreatingCategory(newCategory())}><Plus size={16} />Nova categoria</button>
             </div>
           </Field>
+          <fieldset className="span-2 additional-categories"><legend>Outras categorias / Sub em que pode jogar</legend><p>Selecione as categorias adicionais. O atleta mantém uma única mensalidade principal; personal e turmas pagas à parte continuam em Turmas extras.</p>{s.categories.filter(c=>!c.parentId&&c.id!==categoryId&&(c.active||a.additionalCategoryIds?.includes(c.id))).map(c=><label className="check-label" key={c.id}><input type="checkbox" name="additionalCategoryIds" value={c.id} defaultChecked={a.additionalCategoryIds?.includes(c.id)}/>{c.name} · {c.minAge} a {c.maxAge} anos</label>)}{!categoryId&&<small>Escolha uma categoria principal para confirmar os vínculos.</small>}</fieldset>
           <label className="check-label span-2"><input name="categoryConfirmed" type="checkbox" defaultChecked={D.isClassified(a)}/>Categoria confirmada (sem confirmação: aguardando classificação)</label>
           <Field label="Data de matrícula">
-            <input
+            <BRDateInput
               type="date"
               name="enrolled"
               required={false}
@@ -629,7 +653,7 @@ function AthleteForm({
               min="0"
               step="0.01"
               required
-              defaultValue={a.fee / 100}
+              defaultValue={D.feeForMonth(s,a) / 100}
             />
           </Field>
           <Field label="Dia de vencimento *">
@@ -752,16 +776,18 @@ function AthleteForm({
   );
 }
 
-function AthleteDetail({
+export function AthleteDetail({
   s,
   athlete: a,
   mutate,
   onEdit,
   onClose,
+  onPayments,
 }: {
   s: D.State;
   athlete: D.Athlete;
   mutate: Mutate;
+  onPayments?:()=>void;
   onEdit: () => void;
   onClose: () => void;
 }) {
@@ -777,8 +803,7 @@ function AthleteDetail({
           <div>
             <h2>{a.name}</h2>
             <p>
-              {catName(s, a.categoryId)} · {D.age(a.birth)}
-              {a.birth ? " anos" : ""}
+              {D.isClassified(a) ? D.athleteCategoryIds(a).map(id=>catName(s,id)).join(" · ") : "Aguardando classificação"} · {athleteAge(a).label}
             </p>
           </div>
           <Badge>{a.status}</Badge>
@@ -802,7 +827,7 @@ function AthleteDetail({
               "Valor final",
               a.feeUnknown || a.legacy?.feeUnknown
                 ? "A definir"
-                : D.money(D.finalAmount(a)),
+                : D.money(D.monthlyAmount(s,a)),
             ],
             [
               "Vencimento",
@@ -927,7 +952,7 @@ function AthleteDetail({
               <tbody>
                 {charges.map((c) => (
                   <tr key={c.id}>
-                    <td>{c.month}</td>
+                    <td>{D.monthBR(c.month)}</td>
                     <td>{D.money(c.original)}</td>
                     <td>{D.money(c.amount)}</td>
                     <td>{D.money(D.paid(s, c))}</td>
@@ -964,7 +989,7 @@ function AthleteDetail({
           .map((x) => (
             <details key={x.id}>
               <summary>
-                {new Date(x.date).toLocaleString("pt-BR")} · {x.action}
+                {new Date(x.date).toLocaleString("pt-BR", {hourCycle:"h23"})} · {x.action}
               </summary>
               <pre>
                 {JSON.stringify(
@@ -985,6 +1010,7 @@ function AthleteDetail({
         <button className="secondary" onClick={onClose}>
           Fechar
         </button>
+        {onPayments&&<button className="secondary" onClick={onPayments}>Pagamentos</button>}
         <button onClick={onEdit}>
           <Pencil size={16} />
           Editar cadastro

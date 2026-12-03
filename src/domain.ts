@@ -9,6 +9,8 @@ export type ExtraEnrollment = { categoryId: string; fee: number; dueDay: number;
 export type Activity = { id: string; title: string; date: string; start: string; end: string; location: string; categoryId: string; notes: string; color: string; cancelled: boolean };
 
 export type Athlete = {
+  feeMode?: "standard" | "custom";
+  additionalCategoryIds?: string[];
 
   categoryConfirmed?: boolean;
 
@@ -81,6 +83,7 @@ export type Athlete = {
 };
 
 export type Category = {
+  birthYear?: number;
 
   extraFee?: number;
 
@@ -141,6 +144,7 @@ export type Charge = {
 };
 
 export type Payment = {
+  imported?: { sheet: string; row: number; mark: string };
 
   id: string;
 
@@ -219,6 +223,11 @@ export type Audit = {
 };
 
 export type Settings = {
+  defaultFee?: number;
+  feeDefaultsInitialized?: boolean;
+  feeSchedule?: {month:string;amount:number}[];
+  season?: number;
+  cohortInitialized?: boolean;
 
   name: string;
 
@@ -365,6 +374,8 @@ export function initialState(): State {
     audit: [],
 
     settings: {
+      defaultFee: 12000,
+      feeDefaultsInitialized: true,
 
       name: DEFAULT_SCHOOL_NAME,
 
@@ -391,6 +402,7 @@ export function initialState(): State {
 }
 
 export function newAthlete(settings: Settings): Athlete {
+  const currentRule=[...(settings.feeSchedule||[])].filter(r=>r.month<=today().slice(0,7)).sort((a,b)=>b.month.localeCompare(a.month))[0];
 
   return {
 
@@ -412,7 +424,7 @@ export function newAthlete(settings: Settings): Athlete {
 
     alternate: "",
 
-    fee: 0,
+    fee: currentRule?.amount ?? settings.defaultFee ?? 12000,
 
     dueDay: settings.dueDay,
 
@@ -544,9 +556,9 @@ export function generateCharges(s: State, month: string) {
 
       due: dueDate(month, a.dueDay),
 
-      original: a.fee,
+      original: feeForMonth(s,a,month),
 
-      amount: finalAmount(a),
+      amount: finalAmount({...a,fee:feeForMonth(s,a,month)}),
 
       notes: a.financialNotes,
 
@@ -844,7 +856,7 @@ export function alerts(s: State, at = today()): Alert[] {
 
         priority: status === "Atrasado" ? "Alta" : "Média",
 
-        description: `${s.athletes.find((a) => a.id === c.athleteId)?.name} · ${c.month} · ${status} · saldo ${money(balance(s, c))}`,
+        description: `${s.athletes.find((a) => a.id === c.athleteId)?.name} · ${monthBR(c.month)} · ${status} · saldo ${money(balance(s, c))}`,
 
         date: c.due,
 
@@ -1030,7 +1042,7 @@ export function reportRows(s: State, f: ReportFilter): ReportRow[] {
 
     ...s.payments
 
-      .filter((p) => !p.cancelled)
+      .filter((p) => !p.cancelled && !!p.date)
 
       .map((p) => {
 
@@ -1044,7 +1056,7 @@ export function reportRows(s: State, f: ReportFilter): ReportRow[] {
 
           type: "Receita",
 
-          description: `Mensalidade ${c.month}`,
+          description: `Mensalidade ${monthBR(c.month)}`,
 
           categoryId: c.categoryId,
 
@@ -1150,7 +1162,7 @@ export function monthlyAnalysis(s: State, month: string, category = "") {
 
       expected: charges.reduce((n, c) => n + c.amount, 0),
 
-      received: charges.reduce((n, c) => n + paid(s, c), 0),
+      received: charges.reduce((n, c) => n + Math.min(c.amount, paid(s, c)), 0),
 
       overdue: charges
 
@@ -1252,3 +1264,34 @@ export function generateExtraCharges(s: State, month: string) {
 
 }
 
+
+/** Confirmed sporting categories share the athlete identity and base monthly charge. */
+export function athleteCategoryIds(a: Athlete): string[] {
+  return isClassified(a) ? [...new Set([a.categoryId, ...(a.additionalCategoryIds || [])])] : [];
+}
+
+export const monthBR = (s: string) => /^\d{4}-\d{2}$/.test(s) ? s.slice(5)+"/"+s.slice(0,4) : s;
+
+export function standardFee(s:State,month=today().slice(0,7)){
+ const rule=[...(s.settings.feeSchedule||[])].filter(r=>r.month<=month).sort((a,b)=>b.month.localeCompare(a.month))[0];
+ return rule?.amount??s.settings.defaultFee??12000;
+}
+export function feeForMonth(s:State,a:Athlete,month=today().slice(0,7)){
+ return a.feeMode==="standard"?standardFee(s,month):a.fee;
+}
+export function monthlyAmount(s:State,a:Athlete,month=today().slice(0,7)){return finalAmount({...a,fee:feeForMonth(s,a,month)});}
+export function initializeMonthlyFees(s:State){
+ if(s.settings.feeDefaultsInitialized)return false;
+ s.settings.defaultFee??=12000;let count=0;
+ for(const a of s.athletes){
+  if(a.feeUnknown||a.legacy?.feeUnknown){a.fee=s.settings.defaultFee;a.feeUnknown=false;if(a.legacy)a.legacy={...a.legacy,feeUnknown:false};a.feeMode="standard";count++;}
+  else if(a.feeMode===undefined)a.feeMode=a.fee===s.settings.defaultFee?"standard":"custom";
+ }
+ s.settings.feeDefaultsInitialized=true;log(s,"Definição da mensalidade padrão","fees",null,{amount:s.settings.defaultFee,athletes:count});return true;
+}
+export function scheduleFee(s:State,month:string,amount:number){
+ dueDate(month,1);if(!Number.isSafeInteger(amount)||amount<0)throw new Error("Informe um valor válido.");
+ const before=structuredClone(s.settings.feeSchedule||[]);
+ s.settings.feeSchedule=[...(s.settings.feeSchedule||[]).filter(r=>r.month!==month),{month,amount}].sort((a,b)=>a.month.localeCompare(b.month));
+ log(s,"Reajuste da mensalidade padrão",month,before,s.settings.feeSchedule);
+}

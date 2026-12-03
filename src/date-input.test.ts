@@ -1,0 +1,5 @@
+import {expect,it} from "vitest";
+import {displayDate,parseDateBR} from "./date-input";
+it("mostra datas brasileiras preservando o valor ISO e os meses",()=>{expect(displayDate("2026-12-02","date")).toBe("02/12/2026");expect(parseDateBR("02/12/2026","date")).toBe("2026-12-02");expect(displayDate("2026-12","month")).toBe("12/2026");expect(parseDateBR("12/2026","month")).toBe("2026-12");});
+it("não troca dia por mês e valida datas inexistentes e bissextos",()=>{expect(parseDateBR("05/12/2026","date")).toBe("2026-12-05");expect(parseDateBR("29/02/2024","date")).toBe("2024-02-29");expect(parseDateBR("29/02/2026","date")).toBeNull();expect(parseDateBR("31/04/2026","date")).toBeNull();expect(parseDateBR("13/2026","month")).toBeNull();});
+it("usa horário de 24 horas sem AM ou PM",()=>{expect(parseDateBR("00:00","time")).toBe("00:00");expect(parseDateBR("23:59","time")).toBe("23:59");expect(parseDateBR("24:00","time")).toBeNull();expect(parseDateBR("08:60","time")).toBeNull();expect(parseDateBR("02:00 PM","time")).toBeNull();});

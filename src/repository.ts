@@ -1,65 +1,102 @@
-import { openDB } from "idb";
+import {initializeCohorts} from "./seasons";
+import {openDB} from "idb";
+import {initialState,validDate,initializeMonthlyFees,log,type State} from "./domain";
 
-import { initialState, validDate, type State } from "./domain";
-
-const db = () =>
-
-  openDB("escolinha-gestao", 1, {
-
-    upgrade(db) {
-
-      db.createObjectStore("app");
-
-    },
-
-  });
-
-export async function loadState(): Promise<{ state: State; revision: number }> {
-
-  const d = await db();
-
-  const entry = await d.get("app", "state");
-
-  return entry
-
-    ? { state: validateBackup(entry.state), revision: entry.revision }
-
-    : { state: initialState(), revision: 0 };
-
+const CHECKPOINT_PREFIX="checkpoint:";
+const CHECKPOINT_LIMIT=30;
+export const STORAGE_WRITER_ID=crypto.randomUUID();
+export function isExternalSave(message:any,knownRevision:number){return message?.source!==STORAGE_WRITER_ID&&Number.isSafeInteger(message?.revision)&&message.revision>knownRevision;}
+const legacyCopies=new Set(["before-cohort-classification-v1","before-standard-fees-v1","before-data-recovery"]);
+const isRecoveryKey=(key:string)=>key.startsWith(CHECKPOINT_PREFIX)||legacyCopies.has(key);
+const db=()=>openDB("escolinha-gestao",1,{upgrade(d){d.createObjectStore("app");}});
+export type StoredState={state:State;revision:number;savedAt?:string;checksum?:string};
+export class StorageConflictError extends Error{constructor(){super("Os dados foram alterados em outra aba. Recarregue a página antes de salvar.");}}
+export class StorageRecoveryError extends Error{}
+export async function checksum(value:unknown){
+ const bytes=new TextEncoder().encode(JSON.stringify(value));
+ const digest=await crypto.subtle.digest("SHA-256",bytes);
+ return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
 }
-
-export async function persistState(state: State, expectedRevision: number) {
-
-  validateBackup(state);
-
-  const d = await db();
-
-  const tx = d.transaction("app", "readwrite");
-
-  const current = await tx.store.get("state");
-
-  if ((current?.revision ?? 0) !== expectedRevision) {
-
-    tx.abort();
-
-    await tx.done.catch(() => {});
-
-    throw new Error(
-
-      "Os dados foram alterados em outra aba. Recarregue a página antes de salvar.",
-
-    );
-
-  }
-
-  const revision = expectedRevision + 1;
-
-  await tx.store.put({ state, revision }, "state");
-
-  await tx.done;
-
-  return revision;
-
+export async function verifyStoredEntry(input:unknown):Promise<StoredState>{
+ const e=input as StoredState;
+ if(!e||!Number.isSafeInteger(e.revision)||e.revision<0)throw new Error("Identificação da versão salva inválida.");
+ if(e.checksum!==undefined&&(typeof e.checksum!=="string"||e.checksum!==await checksum(e.state)))throw new Error("A conferência de integridade dos dados salvos falhou.");
+ return {...e,state:validateBackup(e.state)};
+}
+export async function loadState():Promise<StoredState>{
+ const d=await db(),entry=await d.get("app","state");
+ if(!entry){
+   const keys=await d.getAllKeys("app");
+   if(keys.some(k=>isRecoveryKey(String(k))))throw new StorageRecoveryError("A base principal não foi encontrada. Há versões locais para recuperação; uma base vazia não será criada sobre elas.");
+   return {state:initialState(),revision:0};
+ }
+ let verified:StoredState;
+ try{verified=await verifyStoredEntry(entry);}catch{throw new StorageRecoveryError("Os dados salvos não passaram na conferência de integridade. Use uma cópia de segurança ou uma versão local para recuperar a base.");}
+ const state=verified.state;
+ const cohortChanged=state.athletes.length?initializeCohorts(state):false;
+ const feesChanged=state.athletes.length?initializeMonthlyFees(state):false;
+ if(!cohortChanged&&!feesChanged&&entry.checksum&&entry.savedAt)return verified;
+ try{
+   await persistState(state,entry.revision,[...(cohortChanged?["before-cohort-classification-v1"]:[]),...(feesChanged?["before-standard-fees-v1"]:[])]);
+   return loadState();
+ }catch(e){if(e instanceof StorageConflictError)return loadState();throw e;}
+}
+async function commitState(state:State,current:StoredState|undefined,archives:string[]=[],recovering=false){
+ const validated=validateBackup(state);
+ const d=await db();
+ const knownKeys=recovering?(await d.getAllKeys("app")).map(String).filter(k=>k.startsWith(CHECKPOINT_PREFIX)):[];
+ const legacyEntries=recovering?await Promise.all((await d.getAllKeys("app")).map(String).filter(k=>legacyCopies.has(k)).map(k=>d.get("app",k))):[];
+ const highestCopy=Math.max(knownKeys.reduce((n,key)=>Math.max(n,Number(key.slice(CHECKPOINT_PREFIX.length))||0),0),...legacyEntries.map(e=>Number.isSafeInteger(e?.revision)&&e.revision>=0?e.revision:0));
+ const revision=Math.max(Number.isSafeInteger(current?.revision)&&current!.revision>=0?current!.revision:0,highestCopy)+1;
+ if(!Number.isSafeInteger(revision))throw new Error("Não foi possível identificar a próxima versão de gravação.");
+ const next:StoredState={state:validated,revision,savedAt:new Date().toISOString(),checksum:await checksum(validated)};
+ const tx=d.transaction("app","readwrite",{durability:"strict"});
+ try{
+ const latest=await tx.store.get("state");
+ if(JSON.stringify(latest)!==JSON.stringify(current)){tx.abort();await tx.done.catch(()=>{});throw new StorageConflictError();}
+ if(current){
+   try{
+     validateBackup(current.state);
+     const key=CHECKPOINT_PREFIX+String(current.revision).padStart(16,"0");
+     if(!await tx.store.get(key))await tx.store.put(current,key);
+   }catch(e){if(!recovering){tx.abort();await tx.done.catch(()=>{});throw e;}}
+ }
+ for(const key of archives)if(!await tx.store.get(key))await tx.store.put(current,key);
+ if(recovering)await tx.store.put(current??null,"before-data-recovery");
+ await tx.store.put(next,"state");
+ await tx.store.put(next,CHECKPOINT_PREFIX+String(revision).padStart(16,"0"));
+ const keys=(await tx.store.getAllKeys()).map(String).filter(k=>k.startsWith(CHECKPOINT_PREFIX)).sort();
+ for(const key of keys.slice(0,Math.max(0,keys.length-CHECKPOINT_LIMIT)))await tx.store.delete(key);
+ await tx.done;
+ }catch(e){try{tx.abort();}catch{}await tx.done.catch(()=>{});throw e;}
+ if(typeof window!=="undefined"&&"BroadcastChannel" in window){const channel=new BroadcastChannel("flamengo-data-saved");channel.postMessage({revision,source:STORAGE_WRITER_ID});channel.close();}
+ return revision;
+}
+export async function persistState(state:State,expectedRevision:number,archives:string[]=[]){
+ // Clone before any await so callers cannot change a save already in progress.
+ const validated=validateBackup(state);
+ const d=await db(),current=await d.get("app","state");
+ if((current?.revision??0)!==expectedRevision)throw new StorageConflictError();
+ if(current)await verifyStoredEntry(current);
+ return commitState(validated,current,archives);
+}
+export type RecoveryCopy={key:string;revision:number;savedAt:string;athletes:number;charges:number;payments:number};
+export async function recoveryCopies():Promise<RecoveryCopy[]>{
+ const d=await db(),keys=(await d.getAllKeys("app")).map(String).filter(isRecoveryKey);
+ const entries=await Promise.allSettled(keys.map(async key=>{const e=await verifyStoredEntry(await d.get("app",key));return {key,revision:e.revision,savedAt:e.savedAt||"",athletes:e.state.athletes.length,charges:e.state.charges.length,payments:e.state.payments.filter(p=>!p.cancelled).length};}));
+ return entries.flatMap(e=>e.status==="fulfilled"?[e.value]:[]).sort((a,b)=>b.revision-a.revision);
+}
+export async function recoveryPreview(key:string){
+ if(!isRecoveryKey(key))throw new Error("Versão de recuperação inválida.");
+ const d=await db(),entry=await verifyStoredEntry(await d.get("app",key));
+ return {state:entry.state,token:await checksum((await d.get("app","state"))??null)};
+}
+export async function currentStorageToken(){const d=await db();return checksum((await d.get("app","state"))??null);}
+export async function restoreLocalState(input:State,expectedToken:string){
+ const state=validateBackup(input),d=await db(),current=await d.get("app","state");
+ if(await checksum(current??null)!==expectedToken)throw new StorageConflictError();
+ log(state,"Recuperação de cópia de segurança","storage",null,{athletes:state.athletes.length,charges:state.charges.length,payments:state.payments.length});
+ return commitState(state,current,[],true);
 }
 
 export function validateBackup(input: unknown): State {
@@ -108,7 +145,7 @@ export function validateBackup(input: unknown): State {
 
   const strings = (o: any, ks: string[]) =>
 
-    ks.every((k) => typeof o[k] === "string");
+    !!o && ks.every((k) => typeof o[k] === "string");
 
   const amount = (x: any) => Number.isSafeInteger(x) && x >= 0;
 
@@ -280,6 +317,7 @@ export function validateBackup(input: unknown): State {
 
       ) ||
 
+      (a.discountType === "Fixo" && !amount(a.discount)) ||
       !Number.isFinite(a.discount) ||
 
       a.discount < 0 ||
@@ -406,7 +444,9 @@ export function validateBackup(input: unknown): State {
 
       p.amount === 0 ||
 
-      !date(p.date) ||
+      (!date(p.date) && !(p.date === "" && p.imported)) ||
+
+      (p.imported !== undefined && (!strings(p.imported, ["sheet", "mark"]) || !Number.isInteger(p.imported.row) || p.imported.row < 1)) ||
 
       typeof p.cancelled !== "boolean" ||
 
@@ -420,11 +460,8 @@ export function validateBackup(input: unknown): State {
 
     if (
 
-      b.payments
-
-        .filter((p: any) => p.chargeId === c.id && !p.cancelled)
-
-        .reduce((n: number, p: any) => n + p.amount, 0) > c.amount
+      b.payments.filter((p:any)=>p.chargeId===c.id&&!p.cancelled&&p.imported).length>1 ||
+      b.payments.filter((p:any)=>p.chargeId===c.id&&!p.cancelled).reduce((n:number,p:any)=>n+p.amount,0) > Math.max(c.amount,b.payments.filter((p:any)=>p.chargeId===c.id&&!p.cancelled&&p.imported).reduce((n:number,p:any)=>n+p.amount,0))
 
     )
 
@@ -530,6 +567,16 @@ export function validateBackup(input: unknown): State {
 
   if(b.activities !== undefined && (!Array.isArray(b.activities) || new Set(b.activities.map((e:any)=>e.id)).size!==b.activities.length || b.activities.some((e:any)=>!e || !strings(e,["id","title","date","start","end","location","categoryId","notes","color"]) || !e.title.trim() || !date(e.date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(e.start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(e.end) || e.start>=e.end || !/^#[a-fA-F0-9]{6}$/.test(e.color) || typeof e.cancelled!=="boolean" || (e.categoryId&&!b.categories.some((c:any)=>c.id===e.categoryId))))) throw new Error("Atividade inválida.");
 
+  for (const a of b.athletes) {
+    if (a.additionalCategoryIds !== undefined && (!Array.isArray(a.additionalCategoryIds) || new Set(a.additionalCategoryIds).size !== a.additionalCategoryIds.length || a.additionalCategoryIds.some((id: unknown)=>typeof id!=="string" || id===a.categoryId || !b.categories.some((c:any)=>c.id===id)))) throw new Error("Categorias adicionais inválidas.");
+  }
+  if(b.settings.season!==undefined&&(!Number.isInteger(b.settings.season)||b.settings.season<2000||b.settings.season>2100))throw new Error("Temporada inválida.");
+  if(b.settings.cohortInitialized!==undefined&&typeof b.settings.cohortInitialized!=="boolean")throw new Error("Classificação inicial inválida.");
+  for(const c of b.categories)if(c.birthYear!==undefined&&(!Number.isInteger(c.birthYear)||c.birthYear<1900||c.birthYear>2100))throw new Error("Ano da categoria inválido.");
+  if(b.settings.defaultFee!==undefined&&!amount(b.settings.defaultFee))throw new Error("Mensalidade padrão inválida.");
+  if(b.settings.feeDefaultsInitialized!==undefined&&typeof b.settings.feeDefaultsInitialized!=="boolean")throw new Error("Política de mensalidade inválida.");
+  if(b.settings.feeSchedule!==undefined&&(!Array.isArray(b.settings.feeSchedule)||new Set(b.settings.feeSchedule.map((r:any)=>r.month)).size!==b.settings.feeSchedule.length||b.settings.feeSchedule.some((r:any)=>!r||!/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month)||!amount(r.amount))))throw new Error("Reajuste inválido.");
+  for(const a of b.athletes)if(a.feeMode!==undefined&&!["standard","custom"].includes(a.feeMode))throw new Error("Condição da mensalidade inválida.");
   return structuredClone(b);
 
 }

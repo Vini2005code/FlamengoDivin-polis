@@ -1,3 +1,8 @@
+import {ReceiptDialog} from "./ReceiptDialog";
+import {QuickPayment} from "./QuickPayment";
+import {SettlementImport} from "./SettlementImport";
+import {FeePolicy} from "./FeePolicy";
+import {BRDateInput} from "../date-input";
 import { CircleHelp, Pencil, Plus, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import * as D from "../domain";
@@ -29,10 +34,13 @@ export function Finance({
   month,
   setMonth,
   focus,
-}: Common & { month: string; setMonth: (m: string) => void; focus: string }) {
+  focusCharge,
+  clearFocus,
+  initialCategory="",
+}: Common & { month: string; setMonth: (m: string) => void; focus: string; focusCharge:string; clearFocus:()=>void; initialCategory?:string }) {
   const [tab, setTab] = useState("Mensalidades");
-  const [category, setCategory] = useState("");
-  const [query, setQuery] = useState(focus ? athleteName(s, focus) : "");
+  const [category, setCategory] = useState(initialCategory);
+  const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [expenseFilter, setExpenseFilter] = useState("");
   const [payment, setPayment] = useState<D.Charge | null>(null);
@@ -46,12 +54,14 @@ export function Finance({
   const [page, setPage] = useState(1);
   useEffect(() => setPage(1), [month, category, query, status, tab, expenseFilter]);
   const generation = D.chargeGenerationPreview(s, month);
-  const generationTotal = generation.eligible.reduce((n, a) => n + D.finalAmount(a), 0);
+  const generationTotal = generation.eligible.reduce((n, a) => n + D.monthlyAmount(s,a,month), 0);
   const isMovementTab = tab === "Despesas" || tab === "Outras receitas";
   const charges = s.charges.filter(
     (c) =>
       c.month === month &&
-      (!category || c.categoryId === category) &&
+      (!focus || c.athleteId === focus) &&
+      (!focusCharge || c.id === focusCharge) &&
+      (!category || c.categoryId === category || (!c.extraId && s.athletes.some(a=>a.id===c.athleteId && D.athleteCategoryIds(a).includes(category)))) &&
       (!query ||
         D.normalize(athleteName(s, c.athleteId)).includes(
           D.normalize(query),
@@ -61,6 +71,7 @@ export function Finance({
   const periodMovements = s.movements.filter(
     (m) =>
       m.date.slice(0, 7) === month &&
+      (!focus || m.athleteId === focus) &&
       (!category || m.categoryId === category) &&
       (!query ||
         D.normalize(m.description + " " + athleteName(s, m.athleteId)).includes(
@@ -110,7 +121,7 @@ export function Finance({
               s,
               s.charges.find((c) => c.id === p.chargeId)!.athleteId,
             ),
-            Data: D.dateBR(p.date),
+            Data: p.date ? D.dateBR(p.date) : "Não informada (planilha)",
             "Valor (R$)": p.amount / 100,
             Forma: p.method,
             Status: p.cancelled ? "Estornado" : "Realizado",
@@ -130,9 +141,10 @@ export function Finance({
           }));
   return (
     <>
+      {(focus||category||query||status||expenseFilter)&&<div className="navigation-context" role="status"><div><strong>{focus?athleteName(s,focus):"Filtros ativos"}</strong><span>{focusCharge?"Mensalidade selecionada pelo atalho · ":""}{D.monthBR(month)}{category?` · ${catName(s,category)}`:""}</span></div><button className="secondary" onClick={()=>{clearFocus();setCategory("");setQuery("");setStatus("");setExpenseFilter("");}}>Mostrar todos do mês</button></div>}
       <div className="toolbar">
         <div className="inline">
-          <input
+          <BRDateInput
             type="month"
             required
             aria-label="Competência financeira"
@@ -141,7 +153,7 @@ export function Finance({
           />
           <CategorySelect s={s} value={category} onChange={setCategory} />
         </div>
-        <div className="inline">
+        <div className="inline"><FeePolicy s={s} mutate={mutate}/><SettlementImport s={s} mutate={mutate}/>
           <button
             className="secondary"
             onClick={() => setMovement(newMove(tab === "Outras receitas" ? "Receita" : "Despesa"))}
@@ -154,7 +166,7 @@ export function Finance({
             onClick={() =>
               setConfirm({
                 title: "Gerar mensalidades?",
-                text: `Novas cobranças de ${month}: ${generation.eligible.length}, no total de ${D.money(generationTotal)}. A geração considera atletas ativos de todas as categorias com valor definido, aplicando descontos e bolsas. Cobranças existentes preservadas: ${generation.existing}. A ação não registra pagamentos nem envia boletos.`,
+                text: `Novas cobranças de ${D.monthBR(month)}: ${generation.eligible.length}, no total de ${D.money(generationTotal)}. A geração considera atletas ativos de todas as categorias com valor definido, aplicando descontos e bolsas. Cobranças existentes preservadas: ${generation.existing}. A ação não registra pagamentos nem envia boletos.`,
                 action: async () => {
                   let n = 0;
                   const ok = await mutate((s) => {
@@ -178,6 +190,7 @@ export function Finance({
         </div>
       </div>
       <button className="secondary" onClick={async()=>{if(!window.confirm("Gerar cobranças extras do mês selecionado?"))return;let n=0;await mutate(s=>{n=D.generateExtraCharges(s,month);D.log(s,"Cobranças extras",month,null,{count:n});});notify(`${n} cobranças extras geradas.`);}}>Gerar cobranças das turmas extras</button>
+      <details className="financial-history"><summary>Meses anteriores</summary><div className="inline">{[...new Set(s.charges.filter(c=>!focus||c.athleteId===focus).map(c=>c.month))].filter(m=>m<D.today().slice(0,7)).sort().reverse().map(m=><button className="secondary compact" key={m} onClick={()=>setMonth(m)}>{D.monthBR(m)}</button>)}</div><p>Selecione um mês para consultar ou ajustar seus lançamentos.</p></details>
       <Stats
         items={tab === "Despesas" ? [
           { label: "Despesas mensais", value: D.money(expenseTotal("Mensal")), hint: "Recorrentes no mês selecionado" },
@@ -227,7 +240,7 @@ export function Finance({
       </div>
       {tab === "Mensalidades" && <div className="charge-generation-guide">
         <CircleHelp size={21} aria-hidden="true" />
-        <div><strong>Como funciona gerar mensalidades?</strong><p>Cria as cobranças do mês selecionado com o valor, desconto e vencimento de cada atleta ativo. Depois, use <b>Receber</b> para registrar o pagamento. Nenhum boleto ou mensagem é enviado.</p>
+        <div><strong>Como funciona gerar mensalidades?</strong><p>Cria as cobranças do mês selecionado com o valor, desconto e vencimento de cada atleta ativo. Depois, use <b>Marcar pago</b> para quitar com um toque ou <b>Detalhar recebimento</b> para informar data, forma e valor. Nenhum boleto ou mensagem é enviado.</p>
           <div className="charge-generation-summary"><span><b>{generation.eligible.length}</b> {generation.eligible.length === 1 ? "pronta" : "prontas"} para gerar · {D.money(generationTotal)}</span><span><b>{generation.existing}</b> {generation.existing === 1 ? "já gerada" : "já geradas"}</span>{generation.missingData > 0 && <span className="generation-pending"><b>{generation.missingData}</b> com mensalidade a definir</span>}</div>
           {generation.missingData > 0 && <p>Complete o valor da mensalidade no cadastro desses atletas. Valores marcados como “a definir” ficam fora da geração.</p>}
         </div>
@@ -282,7 +295,7 @@ export function Finance({
                         <td>
                           <strong>{athleteName(s, c.athleteId)}</strong>
                           <small>
-                            {c.month} · {c.extraId ? "Extra: " : "Mensalidade: "}{catName(s, c.categoryId)}
+                            {D.monthBR(c.month)} · {c.extraId ? "Extra: " : "Mensalidade: "}{catName(s, c.categoryId)}
                           </small>
                         </td>
                         <td>{D.dateBR(c.due)}</td>
@@ -291,19 +304,20 @@ export function Finance({
                         <td>{D.money(D.paid(s, c))}</td>
                         <td>{D.money(D.balance(s, c))}</td>
                         <td>
-                          <Badge>{D.chargeStatus(s, c)}</Badge>
+                          <Badge>{D.chargeStatus(s, c)}</Badge>{D.paid(s,c)>c.amount&&<small>Excedente: {D.money(D.paid(s,c)-c.amount)} · conferir destinação</small>}
                           {D.paid(s, c) > 0 && D.balance(s, c) > 0 && (
                             <small>Pagamento parcial</small>
                           )}
                         </td>
                         <td>
                           <div className="inline">
+                            <QuickPayment s={s} mutate={mutate} athleteId={c.athleteId} month={c.month} chargeId={c.id}/>
                             {D.balance(s, c) > 0 && (
                               <button
                                 className="compact"
                                 onClick={() => setPayment(c)}
                               >
-                                Receber
+                                Detalhar recebimento
                               </button>
                             )}
                             <button
@@ -356,8 +370,8 @@ export function Finance({
                           {athleteName(s, c.athleteId)}
                           <small>{p.notes}</small>
                         </td>
-                        <td>{D.dateBR(p.date)}</td>
-                        <td>{c.month}</td>
+                        <td>{p.date ? D.dateBR(p.date) : "Não informada"}{p.imported&&<small>Quitação da planilha</small>}</td>
+                        <td>{D.monthBR(c.month)}</td>
                         <td>{D.money(p.amount)}</td>
                         <td>{p.method}</td>
                         <td>
@@ -465,85 +479,7 @@ export function Finance({
             />
           ))}
       </section>
-      {payment && (
-        <Modal title="Registrar pagamento" onClose={() => setPayment(null)}>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const f = new FormData(e.currentTarget);
-              const p: D.Payment = {
-                id: D.uid(),
-                chargeId: payment.id,
-                amount: D.cents(f.get("amount")),
-                date: formValue(f, "date"),
-                method: formValue(f, "method"),
-                notes: formValue(f, "notes"),
-                cancelled: false,
-              };
-              if (
-                await mutate((s) => {
-                  D.addPayment(s, p);
-                  D.log(s, "Registro de pagamento", p.chargeId, null, p);
-                }, "Pagamento registrado. O saldo foi atualizado.")
-              )
-                setPayment(null);
-            }}
-          >
-            <div className="form-grid">
-              <p className="span-2">
-                {athleteName(s, payment.athleteId)} · {payment.month}
-                <br />
-                Saldo restante:{" "}
-                <strong>{D.money(D.balance(s, payment))}</strong>
-              </p>
-              <Field label="Valor recebido (R$) *">
-                <input
-                  autoFocus
-                  type="number"
-                  name="amount"
-                  min="0.01"
-                  max={D.balance(s, payment) / 100}
-                  step="0.01"
-                  required
-                  defaultValue={D.balance(s, payment) / 100}
-                />
-              </Field>
-              <Field label="Data do pagamento *">
-                <input
-                  type="date"
-                  name="date"
-                  max={D.today()}
-                  defaultValue={D.today()}
-                  required
-                />
-              </Field>
-              <Field label="Forma de pagamento">
-                <select name="method">
-                  {s.settings.methods.map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Observação" wide>
-                <textarea name="notes" />
-              </Field>
-              <p className="form-hint span-2">
-                Para pagamentos parciais, informe apenas o valor recebido agora.
-              </p>
-            </div>
-            <footer className="modal-footer">
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setPayment(null)}
-              >
-                Cancelar
-              </button>
-              <button type="submit">Confirmar pagamento</button>
-            </footer>
-          </form>
-        </Modal>
-      )}
+      {payment&&<ReceiptDialog s={s} mutate={mutate} athleteId={payment.athleteId} month={payment.month} chargeId={payment.id} onClose={()=>setPayment(null)}/>}
       {editCharge && (
         <Modal title="Ajustar mensalidade" onClose={() => setEditCharge(null)}>
           <form
@@ -585,7 +521,7 @@ export function Finance({
                 />
               </Field>
               <Field label="Vencimento">
-                <input
+                <BRDateInput
                   type="date"
                   required
                   name="due"
@@ -737,7 +673,7 @@ function MovementForm({
             />
           </Field>
           <Field label="Data *">
-            <input type="date" name="date" required defaultValue={m.date} />
+            <BRDateInput type="date" name="date" required defaultValue={m.date} />
           </Field>
           <Field label="Forma de pagamento">
             <select name="method" defaultValue={m.method}>

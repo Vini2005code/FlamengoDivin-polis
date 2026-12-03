@@ -1,3 +1,6 @@
+import {athleteInGroup} from "../memberships";
+import type {Navigate} from "../navigation";
+import {BRDateInput} from "../date-input";
 import {
   ArrowUpRight,
   Bell,
@@ -30,10 +33,10 @@ export function Dashboard({
   setMonth: (m: string) => void;
   category: string;
   setCategory: (m: string) => void;
-  go: (p: string, id?: string) => void;
+  go: Navigate;
 }) {
   const athletes = s.athletes.filter(
-    (a) => !category || a.categoryId === category,
+    (a) => !category || athleteInGroup(a,category),
   );
   const charges = s.charges.filter(
     (c) => c.month === month && (!category || c.categoryId === category),
@@ -102,7 +105,7 @@ export function Dashboard({
           Resumo do período
         </div>
         <div className="inline">
-          <input
+          <BRDateInput
             type="month"
             aria-label="Mês do dashboard"
             value={month}
@@ -120,7 +123,7 @@ export function Dashboard({
             hint: `${athletes.filter((a) => a.status === "Ativo").length} ativos · ${athletes.filter((a) => a.status === "Inativo").length} inativos`,
           },
           {
-            label: "Receita recebida",
+            label: "Receita com data de recebimento",
             value: D.money(income),
             hint:
               growth === null
@@ -150,16 +153,15 @@ export function Dashboard({
               {s.athletes.filter((a) => a.legacy).length} cadastros com fontes
               preservadas ·{" "}
               {s.athletes.filter((a) => a.legacy?.issues.length).length} com
-              informações a conferir. Os grupos por ano organizam os cadastros,
-              sem presumir categorias competitivas. Valores das mensalidades
-              ainda precisam ser definidos.
+              informações a conferir. As condições de mensalidade podem ser ajustadas em cada cadastro.
             </p>
           </div>
-          <button className="secondary" onClick={() => go("Atletas")}>
+          <button className="secondary" onClick={() => go("Todos os atletas")}>
             Conferir cadastros
           </button>
         </div>
       )}
+      {s.payments.some(p=>p.imported&&!p.date&&!p.cancelled)&&<p className="form-hint">Quitações da planilha sem data estão nas mensalidades e no histórico. O caixa por período considera apenas recebimentos com data informada.</p>}
       <div className="dashboard-grid">
         <section className="panel chart-panel">
           <div className="panel-heading">
@@ -196,7 +198,7 @@ export function Dashboard({
               title="Seu financeiro começa aqui"
               text="Registre pagamentos e despesas para acompanhar a evolução."
             >
-              <button className="secondary" onClick={() => go("Financeiro")}>
+              <button className="secondary" onClick={() => go("Financeiro", "", {month,category})}>
                 Abrir financeiro
               </button>
             </Empty>
@@ -253,7 +255,7 @@ export function Dashboard({
               </strong>
             </div>
           </div>
-          <button className="text-button" onClick={() => go("Financeiro")}>
+          <button className="text-button" onClick={() => go("Financeiro", "", {month,category})}>
             Consultar mensalidades <ArrowUpRight size={16} />
           </button>
         </section>

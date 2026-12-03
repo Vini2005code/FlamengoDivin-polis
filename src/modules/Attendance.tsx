@@ -1,3 +1,5 @@
+import {athleteInGroup} from "../memberships";
+import {BRDateInput} from "../date-input";
 import { Check, Save } from "lucide-react";
 import { useEffect, useState } from "react";
 import * as D from "../domain";
@@ -27,13 +29,14 @@ export function Attendance({
     setDraft(d);
   }, [s, category, date]);
   const athletes = s.athletes.filter(
-    (a) => a.categoryId === category && a.status === "Ativo",
+    (a) => athleteInGroup(a,category,date),
   );
   const records = s.attendance.filter(
     (r) => !category || r.categoryId === category,
   );
   return (
     <>
+      {focus&&<div className="navigation-context"><div><strong>{athleteName(s,focus)}</strong><span>Categoria do atleta selecionada pelo alerta. A chamada continua sendo feita para todo o grupo.</span></div></div>}
       <div className="toolbar">
         <div className="inline">
           <CategorySelect
@@ -42,7 +45,7 @@ export function Attendance({
             onChange={setCategory}
             all={false}
           />
-          <input
+          <BRDateInput
             type="date"
             required
             aria-label="Data do treino"
@@ -92,7 +95,7 @@ export function Attendance({
             label: "Atletas com baixa frequência",
             value: s.athletes.filter(
               (a) =>
-                (!category || a.categoryId === category) &&
+                (!category || (a.categoryId === category || D.athleteCategoryIds(a).includes(category))) &&
                 D.frequency(s, a.id) !== null &&
                 D.frequency(s, a.id)! < s.settings.lowAttendance,
             ).length,
@@ -140,7 +143,7 @@ export function Attendance({
                 </thead>
                 <tbody>
                   {athletes.map((a) => (
-                    <tr key={a.id}>
+                    <tr key={a.id} className={a.id===focus?"context-row":undefined}>
                       <td>
                         <strong>{a.name}</strong>
                       </td>

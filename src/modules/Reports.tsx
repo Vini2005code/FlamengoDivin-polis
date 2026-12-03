@@ -1,3 +1,4 @@
+import {BRDateInput} from "../date-input";
 import { SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -119,6 +120,7 @@ export function Reports({ s, safely }: Common) {
         }));
   return (
     <>
+      {s.payments.some(p=>p.imported&&!p.date&&!p.cancelled)&&<p className="form-hint">As movimentações de caixa incluem recebimentos com data conhecida. Quitações da planilha sem data permanecem no relatório de mensalidades.</p>}
       <section className="panel report-filter">
         <div className="panel-heading">
           <h2>
@@ -145,14 +147,14 @@ export function Reports({ s, safely }: Common) {
         </div>
         <div className="report-filter-grid">
           <Field label="De">
-            <input
+            <BRDateInput
               type="date"
               value={f.start}
               onChange={(e) => update("start", e.target.value)}
             />
           </Field>
           <Field label="Até">
-            <input
+            <BRDateInput
               type="date"
               value={f.end}
               min={f.start}
@@ -235,7 +237,7 @@ export function Reports({ s, safely }: Common) {
             </select>
           </Field>
           <Field label="Atalho: mês">
-            <input
+            <BRDateInput
               type="month"
               onChange={(e) => {
                 if (e.target.value)
